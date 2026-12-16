@@ -220,6 +220,32 @@ app.patch("/upcoming-events/:id", verifyToken, async (req, res) => {
   res.send({ ...result, event: { ...existing, ...values } });
 });
 
+app.delete("/upcoming-events/:id", verifyToken, async (req, res) => {
+  const { id } = req.params;
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ message: "Invalid event id." });
+  }
+
+  const eventId = new ObjectId(id);
+  const existing = await eventsCollection.findOne({ _id: eventId });
+
+  if (!existing) {
+    return res.status(404).json({ message: "Event not found." });
+  }
+
+  if (existing.creatorEmail !== req.user.email) {
+    return res
+      .status(403)
+      .json({ message: "You can only delete events you created." });
+  }
+
+  const result = await eventsCollection.deleteOne({ _id: eventId });
+  await joinedEventsCollection.deleteMany({ eventId });
+
+  res.send(result);
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
