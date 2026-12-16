@@ -282,6 +282,15 @@ app.post("/upcoming-events/:id/join", verifyToken, async (req, res) => {
   res.status(201).send(result);
 });
 
+app.get("/joined-events", verifyToken, async (req, res) => {
+  const result = await joinedEventsCollection
+    .find({ "user.email": req.user.email })
+    .sort({ "event.eventDate": 1 })
+    .toArray();
+
+  res.send(result);
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
