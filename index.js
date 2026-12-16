@@ -246,6 +246,42 @@ app.delete("/upcoming-events/:id", verifyToken, async (req, res) => {
   res.send(result);
 });
 
+app.post("/upcoming-events/:id/join", verifyToken, async (req, res) => {
+  const { id } = req.params;
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ message: "Invalid event id." });
+  }
+
+  const eventId = new ObjectId(id);
+  const event = await eventsCollection.findOne({ _id: eventId });
+
+  if (!event) {
+    return res.status(404).json({ message: "Event not found." });
+  }
+
+  const existingJoin = await joinedEventsCollection.findOne({
+    eventId,
+    "user.email": req.user.email,
+  });
+
+  if (existingJoin) {
+    return res.status(409).json({ message: "You have already joined this event." });
+  }
+
+  const result = await joinedEventsCollection.insertOne({
+    eventId,
+    event,
+    user: {
+      name: req.user.name,
+      email: req.user.email,
+    },
+    joinedAt: new Date(),
+  });
+
+  res.status(201).send(result);
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
