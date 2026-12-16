@@ -144,6 +144,41 @@ app.post("/create-event", verifyToken, async (req, res) => {
   res.status(201).send({ ...result, event: { _id: result.insertedId, ...event } });
 });
 
+app.get("/upcoming-events", async (req, res) => {
+  const today = getTodayDateString();
+  const result = await eventsCollection
+    .find({ eventDate: { $gte: today } })
+    .sort({ eventDate: 1 })
+    .toArray();
+  res.send(result);
+});
+
+app.get("/recent-upcoming-events", async (req, res) => {
+  const today = getTodayDateString();
+  const result = await eventsCollection
+    .find({ eventDate: { $gte: today } })
+    .sort({ eventDate: 1 })
+    .limit(6)
+    .toArray();
+  res.send(result);
+});
+
+app.get("/upcoming-events/:id", async (req, res) => {
+  const { id } = req.params;
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ message: "Invalid event id." });
+  }
+
+  const result = await eventsCollection.findOne({ _id: new ObjectId(id) });
+
+  if (!result) {
+    return res.status(404).json({ message: "Event not found." });
+  }
+
+  res.send(result);
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
