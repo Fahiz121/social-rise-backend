@@ -179,6 +179,47 @@ app.get("/upcoming-events/:id", async (req, res) => {
   res.send(result);
 });
 
+app.get("/my-events", verifyToken, async (req, res) => {
+  const result = await eventsCollection
+    .find({ creatorEmail: req.user.email })
+    .sort({ eventDate: 1 })
+    .toArray();
+  res.send(result);
+});
+
+app.patch("/upcoming-events/:id", verifyToken, async (req, res) => {
+  const { id } = req.params;
+
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ message: "Invalid event id." });
+  }
+
+  const eventId = new ObjectId(id);
+  const existing = await eventsCollection.findOne({ _id: eventId });
+
+  if (!existing) {
+    return res.status(404).json({ message: "Event not found." });
+  }
+
+  if (existing.creatorEmail !== req.user.email) {
+    return res
+      .status(403)
+      .json({ message: "You can only update events you created." });
+  }
+
+  const { values, error } = validateEventBody(req.body);
+  if (error) {
+    return res.status(400).json({ message: error });
+  }
+
+  const result = await eventsCollection.updateOne(
+    { _id: eventId },
+    { $set: values },
+  );
+
+  res.send({ ...result, event: { ...existing, ...values } });
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
