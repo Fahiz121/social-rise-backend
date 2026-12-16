@@ -32,6 +32,97 @@ const CLIENT_URL = (process.env.CLIENT_URL || "http://localhost:3000").replace(
 );
 const JWKS = createRemoteJWKSet(new URL(`${CLIENT_URL}/api/auth/jwks`));
 
+const EVENT_FIELDS = [
+  "title",
+  "description",
+  "eventType",
+  "thumbnailImageUrl",
+  "location",
+  "eventDate",
+];
+
+function getTodayDateString() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isFutureEventDate(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  const trimmed = value.trim();
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed > getTodayDateString();
+  }
+
+  const date = new Date(trimmed);
+  return !Number.isNaN(date.getTime()) && date.getTime() > Date.now();
+}
+
+function validateEventBody(body) {
+  const values = {};
+
+  for (const field of EVENT_FIELDS) {
+    const raw = body?.[field];
+    if (typeof raw !== "string" || !raw.trim()) {
+      return { error: "All event fields are required." };
+    }
+    values[field] = raw.trim();
+  }
+
+  try {
+    const url = new URL(values.thumbnailImageUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { error: "Thumbnail image URL must start with http:// or https://." };
+    }
+  } catch {
+    return { error: "Please provide a valid thumbnail image URL." };
+  }
+
+  if (!isFutureEventDate(values.eventDate)) {
+    return { error: "Event date must be in the future." };
+  }
+
+  return { values };
+}
+
+const verifyToken = async (req, res, next) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ message: "Please log in to continue." });
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return res.status(401).json({ message: "Please log in to continue." });
+  }
+
+  try {
+    const { payload } = await jwtVerify(token, JWKS);
+    const email =
+      typeof payload.email === "string" ? payload.email.toLowerCase() : "";
+
+    if (!email) {
+      return res.status(401).json({ message: "Invalid session token." });
+    }
+
+    req.user = {
+      id: String(payload.sub ?? payload.id ?? ""),
+      name: typeof payload.name === "string" ? payload.name : "",
+      email,
+    };
+
+    return next();
+  } catch {
+    return res
+      .status(401)
+      .json({ message: "Your session has expired. Please log in again." });
+  }
+};
+
 app.get("/", (req, res) => {
   res.send("Social Rise API is running.");
 });
