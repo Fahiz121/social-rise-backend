@@ -127,6 +127,23 @@ app.get("/", (req, res) => {
   res.send("Social Rise API is running.");
 });
 
+app.post("/create-event", verifyToken, async (req, res) => {
+  const { values, error } = validateEventBody(req.body);
+  if (error) {
+    return res.status(400).json({ message: error });
+  }
+
+  const event = {
+    ...values,
+    creatorEmail: req.user.email,
+    creatorName: req.user.name,
+    createdAt: new Date(),
+  };
+
+  const result = await eventsCollection.insertOne(event);
+  res.status(201).send({ ...result, event: { _id: result.insertedId, ...event } });
+});
+
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
 });
