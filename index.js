@@ -7,29 +7,27 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 const app = express();
 app.use(cors());
 app.use(express.json());
+
 const PORT = process.env.PORT || 8000;
-
-const client = new MongoClient(process.env.MONGODB_URI);
-
-export async function connectToMongoDB() {
-  try {
-    await client.connect();
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.dir(err);
-  }
-}
-
-const mongoClient = await connectToMongoDB();
-const db = mongoClient.db("social-rise");
-const eventsCollection = db.collection("events");
-const joinedEventsCollection = db.collection("joinedEvents");
-
 const CLIENT_URL = (process.env.CLIENT_URL || "http://localhost:3000").replace(
   /\/$/,
   "",
 );
+
+const client = new MongoClient(process.env.MONGODB_URI);
+
+try {
+  await client.connect();
+  console.log("You successfully connected to MongoDB!");
+} catch (error) {
+  console.error("Could not connect to MongoDB", error);
+  process.exit(1);
+}
+
+const db = client.db("social-rise");
+const events = db.collection("events");
+const joinedEvents = db.collection("joinedEvents");
+
 const JWKS = createRemoteJWKSet(new URL(`${CLIENT_URL}/api/auth/jwks`));
 
 const EVENT_FIELDS = [
@@ -41,47 +39,39 @@ const EVENT_FIELDS = [
   "eventDate",
 ];
 
-function getTodayDateString() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
+const todayString = () => new Date().toLocaleDateString("en-CA");
 
-function isFutureEventDate(value) {
+function isFutureDate(value) {
   if (typeof value !== "string" || !value.trim()) return false;
-  const trimmed = value.trim();
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    return trimmed > getTodayDateString();
-  }
+  const date = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date > todayString();
 
-  const date = new Date(trimmed);
-  return !Number.isNaN(date.getTime()) && date.getTime() > Date.now();
+  const parsed = new Date(date);
+  return !Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
 }
 
-function validateEventBody(body) {
+function validateEvent(body = {}) {
   const values = {};
 
   for (const field of EVENT_FIELDS) {
-    const raw = body?.[field];
-    if (typeof raw !== "string" || !raw.trim()) {
-      return { error: "All event fields are required." };
-    }
-    values[field] = raw.trim();
+    const value = typeof body[field] === "string" ? body[field].trim() : "";
+    if (!value) return { error: "All event fields are required." };
+    values[field] = value;
   }
 
+  let thumbnailUrl;
   try {
-    const url = new URL(values.thumbnailImageUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return { error: "Thumbnail image URL must start with http:// or https://." };
-    }
+    thumbnailUrl = new URL(values.thumbnailImageUrl);
   } catch {
     return { error: "Please provide a valid thumbnail image URL." };
   }
 
-  if (!isFutureEventDate(values.eventDate)) {
+  if (thumbnailUrl.protocol !== "http:" && thumbnailUrl.protocol !== "https:") {
+    return { error: "Thumbnail image URL must start with http:// or https://." };
+  }
+
+  if (!isFutureDate(values.eventDate)) {
     return { error: "Event date must be in the future." };
   }
 
@@ -89,13 +79,8 @@ function validateEventBody(body) {
 }
 
 const verifyToken = async (req, res, next) => {
-  const authHeader = req.headers.authorization;
+  const token = req.headers.authorization?.replace("Bearer ", "").trim();
 
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return res.status(401).json({ message: "Please log in to continue." });
-  }
-
-  const token = authHeader.slice(7).trim();
   if (!token) {
     return res.status(401).json({ message: "Please log in to continue." });
   }
@@ -110,28 +95,62 @@ const verifyToken = async (req, res, next) => {
     }
 
     req.user = {
-      id: String(payload.sub ?? payload.id ?? ""),
+      id: String(payload.sub ?? ""),
       name: typeof payload.name === "string" ? payload.name : "",
       email,
     };
 
-    return next();
+    next();
   } catch {
-    return res
+    res
       .status(401)
       .json({ message: "Your session has expired. Please log in again." });
   }
 };
+
+function toEventId(id) {
+  return ObjectId.isValid(id) ? new ObjectId(id) : null;
+}
+
+async function findEvent(req, res) {
+  const eventId = toEventId(req.params.id);
+
+  if (!eventId) {
+    res.status(400).json({ message: "Invalid event id." });
+    return null;
+  }
+
+  const event = await events.findOne({ _id: eventId });
+
+  if (!event) {
+    res.status(404).json({ message: "Event not found." });
+    return null;
+  }
+
+  return { eventId, event };
+}
+
+async function findOwnedEvent(req, res, action) {
+  const found = await findEvent(req, res);
+  if (!found) return null;
+
+  if (found.event.creatorEmail !== req.user.email) {
+    res
+      .status(403)
+      .json({ message: `You can only ${action} events you created.` });
+    return null;
+  }
+
+  return found;
+}
 
 app.get("/", (req, res) => {
   res.send("Social Rise API is running.");
 });
 
 app.post("/create-event", verifyToken, async (req, res) => {
-  const { values, error } = validateEventBody(req.body);
-  if (error) {
-    return res.status(400).json({ message: error });
-  }
+  const { values, error } = validateEvent(req.body);
+  if (error) return res.status(400).json({ message: error });
 
   const event = {
     ...values,
@@ -140,142 +159,85 @@ app.post("/create-event", verifyToken, async (req, res) => {
     createdAt: new Date(),
   };
 
-  const result = await eventsCollection.insertOne(event);
+  const result = await events.insertOne(event);
   res.status(201).send({ ...result, event: { _id: result.insertedId, ...event } });
 });
 
 app.get("/upcoming-events", async (req, res) => {
-  const today = getTodayDateString();
-  const result = await eventsCollection
-    .find({ eventDate: { $gte: today } })
+  const result = await events
+    .find({ eventDate: { $gte: todayString() } })
     .sort({ eventDate: 1 })
     .toArray();
+
   res.send(result);
 });
 
 app.get("/recent-upcoming-events", async (req, res) => {
-  const today = getTodayDateString();
-  const result = await eventsCollection
-    .find({ eventDate: { $gte: today } })
+  const result = await events
+    .find({ eventDate: { $gte: todayString() } })
     .sort({ eventDate: 1 })
     .limit(6)
     .toArray();
+
   res.send(result);
 });
 
 app.get("/upcoming-events/:id", async (req, res) => {
-  const { id } = req.params;
-
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).json({ message: "Invalid event id." });
-  }
-
-  const result = await eventsCollection.findOne({ _id: new ObjectId(id) });
-
-  if (!result) {
-    return res.status(404).json({ message: "Event not found." });
-  }
-
-  res.send(result);
+  const found = await findEvent(req, res);
+  if (found) res.send(found.event);
 });
 
 app.get("/my-events", verifyToken, async (req, res) => {
-  const result = await eventsCollection
+  const result = await events
     .find({ creatorEmail: req.user.email })
     .sort({ eventDate: 1 })
     .toArray();
+
   res.send(result);
 });
 
 app.patch("/upcoming-events/:id", verifyToken, async (req, res) => {
-  const { id } = req.params;
+  const found = await findOwnedEvent(req, res, "update");
+  if (!found) return;
 
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).json({ message: "Invalid event id." });
-  }
+  const { values, error } = validateEvent(req.body);
+  if (error) return res.status(400).json({ message: error });
 
-  const eventId = new ObjectId(id);
-  const existing = await eventsCollection.findOne({ _id: eventId });
-
-  if (!existing) {
-    return res.status(404).json({ message: "Event not found." });
-  }
-
-  if (existing.creatorEmail !== req.user.email) {
-    return res
-      .status(403)
-      .json({ message: "You can only update events you created." });
-  }
-
-  const { values, error } = validateEventBody(req.body);
-  if (error) {
-    return res.status(400).json({ message: error });
-  }
-
-  const result = await eventsCollection.updateOne(
-    { _id: eventId },
+  const result = await events.updateOne(
+    { _id: found.eventId },
     { $set: values },
   );
 
-  res.send({ ...result, event: { ...existing, ...values } });
+  res.send({ ...result, event: { ...found.event, ...values } });
 });
 
 app.delete("/upcoming-events/:id", verifyToken, async (req, res) => {
-  const { id } = req.params;
+  const found = await findOwnedEvent(req, res, "delete");
+  if (!found) return;
 
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).json({ message: "Invalid event id." });
-  }
-
-  const eventId = new ObjectId(id);
-  const existing = await eventsCollection.findOne({ _id: eventId });
-
-  if (!existing) {
-    return res.status(404).json({ message: "Event not found." });
-  }
-
-  if (existing.creatorEmail !== req.user.email) {
-    return res
-      .status(403)
-      .json({ message: "You can only delete events you created." });
-  }
-
-  const result = await eventsCollection.deleteOne({ _id: eventId });
-  await joinedEventsCollection.deleteMany({ eventId });
+  const result = await events.deleteOne({ _id: found.eventId });
+  await joinedEvents.deleteMany({ eventId: found.eventId });
 
   res.send(result);
 });
 
 app.post("/upcoming-events/:id/join", verifyToken, async (req, res) => {
-  const { id } = req.params;
+  const found = await findEvent(req, res);
+  if (!found) return;
 
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).json({ message: "Invalid event id." });
-  }
-
-  const eventId = new ObjectId(id);
-  const event = await eventsCollection.findOne({ _id: eventId });
-
-  if (!event) {
-    return res.status(404).json({ message: "Event not found." });
-  }
-
-  const existingJoin = await joinedEventsCollection.findOne({
-    eventId,
+  const alreadyJoined = await joinedEvents.findOne({
+    eventId: found.eventId,
     "user.email": req.user.email,
   });
 
-  if (existingJoin) {
+  if (alreadyJoined) {
     return res.status(409).json({ message: "You have already joined this event." });
   }
 
-  const result = await joinedEventsCollection.insertOne({
-    eventId,
-    event,
-    user: {
-      name: req.user.name,
-      email: req.user.email,
-    },
+  const result = await joinedEvents.insertOne({
+    eventId: found.eventId,
+    event: found.event,
+    user: { name: req.user.name, email: req.user.email },
     joinedAt: new Date(),
   });
 
@@ -283,7 +245,7 @@ app.post("/upcoming-events/:id/join", verifyToken, async (req, res) => {
 });
 
 app.get("/joined-events", verifyToken, async (req, res) => {
-  const result = await joinedEventsCollection
+  const result = await joinedEvents
     .find({ "user.email": req.user.email })
     .sort({ "event.eventDate": 1 })
     .toArray();
